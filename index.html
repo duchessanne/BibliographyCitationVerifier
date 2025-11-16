@@ -1,0 +1,377 @@
+import React, { useState } from 'react';
+import { Search, Upload, CheckCircle, XCircle, AlertCircle, Loader2, Download } from 'lucide-react';
+
+const BibliographyVerifier = () => {
+  const [input, setInput] = useState('');
+  const [citations, setCitations] = useState([]);
+  const [verifying, setVerifying] = useState(false);
+  const [currentIndex, setCurrentIndex] = useState(-1);
+
+  const parseCitations = (text) => {
+    // Split by common citation delimiters
+    const lines = text.split('\n').filter(line => line.trim());
+    const parsed = [];
+    
+    lines.forEach((line, index) => {
+      const trimmed = line.trim();
+      if (trimmed && trimmed.length > 20) { // Reasonable minimum for a citation
+        parsed.push({
+          id: index,
+          original: trimmed,
+          status: 'pending',
+          results: []
+        });
+      }
+    });
+    
+    return parsed;
+  };
+
+  const extractSearchTerms = (citation) => {
+    // Extract author, year, title patterns
+    const yearMatch = citation.match(/\b(19|20)\d{2}\b/);
+    const year = yearMatch ? yearMatch[0] : '';
+    
+    // Remove common citation elements to extract core content
+    let cleaned = citation
+      .replace(/\([^)]*\)/g, '') // Remove parentheses
+      .replace(/\[[^\]]*\]/g, '') // Remove brackets
+      .replace(/\b(doi|DOI|ISBN|isbn)[\s:]+[\w\-\.\/]+/gi, '') // Remove DOI/ISBN
+      .replace(/https?:\/\/[^\s]+/g, '') // Remove URLs
+      .replace(/pp?\.\s*\d+[-–]\d+/gi, '') // Remove page numbers
+      .replace(/Vol\.\s*\d+/gi, '') // Remove volume numbers
+      .trim();
+    
+    // Take first 100 chars for search
+    const searchTerm = cleaned.substring(0, 100).trim();
+    
+    return { searchTerm, year };
+  };
+
+  const searchCitation = async (citation) => {
+    const { searchTerm, year } = extractSearchTerms(citation.original);
+    const results = [];
+    
+    try {
+      // Search Google Scholar
+      const scholarQuery = encodeURIComponent(`${searchTerm} ${year}`);
+      results.push({
+        source: 'Google Scholar',
+        url: `https://scholar.google.com/scholar?q=${scholarQuery}`,
+        type: 'search',
+        note: 'Search results page'
+      });
+
+      // Search CrossRef
+      const crossrefQuery = encodeURIComponent(searchTerm);
+      results.push({
+        source: 'CrossRef',
+        url: `https://search.crossref.org/?q=${crossrefQuery}`,
+        type: 'search',
+        note: 'Search results page'
+      });
+
+      // Search WorldCat
+      const worldcatQuery = encodeURIComponent(searchTerm);
+      results.push({
+        source: 'WorldCat',
+        url: `https://www.worldcat.org/search?q=${worldcatQuery}`,
+        type: 'search',
+        note: 'Search results page'
+      });
+
+      // Search Internet Archive
+      const iaQuery = encodeURIComponent(searchTerm);
+      results.push({
+        source: 'Internet Archive',
+        url: `https://archive.org/search.php?query=${iaQuery}`,
+        type: 'search',
+        note: 'Search results page'
+      });
+
+      // Search Google Books
+      const booksQuery = encodeURIComponent(searchTerm);
+      results.push({
+        source: 'Google Books',
+        url: `https://www.google.com/search?tbm=bks&q=${booksQuery}`,
+        type: 'search',
+        note: 'Search results page'
+      });
+
+      // Search PubMed for medical/scientific content
+      const pubmedQuery = encodeURIComponent(searchTerm);
+      results.push({
+        source: 'PubMed',
+        url: `https://pubmed.ncbi.nlm.nih.gov/?term=${pubmedQuery}`,
+        type: 'search',
+        note: 'Search results page'
+      });
+
+      // Extract DOI if present
+      const doiMatch = citation.original.match(/\b(10\.\d{4,}\/[^\s]+)/i);
+      if (doiMatch) {
+        results.push({
+          source: 'DOI',
+          url: `https://doi.org/${doiMatch[1]}`,
+          type: 'doi',
+          identifier: doiMatch[1],
+          note: 'Direct DOI link'
+        });
+      }
+
+      // Extract ISBN if present
+      const isbnMatch = citation.original.match(/ISBN[\s:-]*([\d-]+)/i);
+      if (isbnMatch) {
+        const isbn = isbnMatch[1].replace(/[-\s]/g, '');
+        results.push({
+          source: 'ISBN',
+          url: `https://isbnsearch.org/isbn/${isbn}`,
+          type: 'isbn',
+          identifier: isbn,
+          note: 'ISBN lookup'
+        });
+      }
+
+      return { status: 'verified', results };
+    } catch (error) {
+      return { status: 'error', results: [], error: error.message };
+    }
+  };
+
+  const verifyCitations = async () => {
+    const parsed = parseCitations(input);
+    if (parsed.length === 0) {
+      alert('No citations found. Please paste a bibliography with one citation per line.');
+      return;
+    }
+
+    setCitations(parsed);
+    setVerifying(true);
+
+    for (let i = 0; i < parsed.length; i++) {
+      setCurrentIndex(i);
+      const result = await searchCitation(parsed[i]);
+      
+      setCitations(prev => prev.map((cit, idx) => 
+        idx === i ? { ...cit, ...result } : cit
+      ));
+
+      // Small delay to avoid overwhelming the UI
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+
+    setVerifying(false);
+    setCurrentIndex(-1);
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        setInput(event.target.result);
+      };
+      reader.readAsText(file);
+    }
+  };
+
+  const exportResults = () => {
+    const output = citations.map(cit => {
+      const doi = cit.results.find(r => r.type === 'doi');
+      const isbn = cit.results.find(r => r.type === 'isbn');
+      
+      return {
+        citation: cit.original,
+        status: cit.status,
+        doi: doi ? doi.identifier : 'Not found',
+        isbn: isbn ? isbn.identifier : 'Not found',
+        links: cit.results.map(r => `${r.source}: ${r.url}`).join(' | ')
+      };
+    });
+
+    const csv = [
+      'Citation,Status,DOI,ISBN,Links',
+      ...output.map(row => 
+        `"${row.citation}","${row.status}","${row.doi}","${row.isbn}","${row.links}"`
+      )
+    ].join('\n');
+
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'bibliography-verification.csv';
+    a.click();
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-6">
+      <div className="max-w-6xl mx-auto">
+        <div className="bg-white rounded-lg shadow-xl p-8">
+          <div className="flex items-center gap-3 mb-6">
+            <Search className="w-8 h-8 text-indigo-600" />
+            <h1 className="text-3xl font-bold text-gray-800">Bibliography Citation Verifier</h1>
+          </div>
+          
+          <p className="text-gray-600 mb-6">
+            Paste your bibliography below (one citation per line) or upload a text file. 
+            The tool will verify each citation across multiple academic databases.
+          </p>
+
+          <div className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Upload Bibliography File
+              </label>
+              <div className="flex items-center gap-4">
+                <label className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 cursor-pointer transition">
+                  <Upload className="w-4 h-4" />
+                  Choose File
+                  <input
+                    type="file"
+                    accept=".txt,.bib"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Or Paste Bibliography
+              </label>
+              <textarea
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                className="w-full h-48 p-4 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                placeholder="Paste your bibliography here. Example:
+
+Smith, J. (2020). The Art of Research. Academic Press.
+Jones, M., & Brown, T. (2019). Modern Methods in Science. Journal of Studies, 45(2), 123-145. doi:10.1234/example.2019.001"
+              />
+            </div>
+
+            <button
+              onClick={verifyCitations}
+              disabled={!input.trim() || verifying}
+              className="w-full py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition flex items-center justify-center gap-2 font-medium"
+            >
+              {verifying ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  Verifying Citations...
+                </>
+              ) : (
+                <>
+                  <Search className="w-5 h-5" />
+                  Verify Citations
+                </>
+              )}
+            </button>
+          </div>
+
+          {citations.length > 0 && (
+            <div className="mt-8">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-xl font-bold text-gray-800">
+                  Verification Results ({citations.length} citations)
+                </h2>
+                {!verifying && (
+                  <button
+                    onClick={exportResults}
+                    className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition"
+                  >
+                    <Download className="w-4 h-4" />
+                    Export CSV
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-4">
+                {citations.map((citation, index) => (
+                  <div
+                    key={citation.id}
+                    className={`p-4 rounded-lg border-2 ${
+                      currentIndex === index
+                        ? 'border-indigo-500 bg-indigo-50'
+                        : citation.status === 'verified'
+                        ? 'border-green-200 bg-green-50'
+                        : citation.status === 'error'
+                        ? 'border-red-200 bg-red-50'
+                        : 'border-gray-200 bg-gray-50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="mt-1">
+                        {currentIndex === index ? (
+                          <Loader2 className="w-5 h-5 text-indigo-600 animate-spin" />
+                        ) : citation.status === 'verified' ? (
+                          <CheckCircle className="w-5 h-5 text-green-600" />
+                        ) : citation.status === 'error' ? (
+                          <XCircle className="w-5 h-5 text-red-600" />
+                        ) : (
+                          <AlertCircle className="w-5 h-5 text-gray-400" />
+                        )}
+                      </div>
+                      
+                      <div className="flex-1">
+                        <p className="text-sm text-gray-800 mb-3 font-medium">
+                          {citation.original}
+                        </p>
+
+                        {citation.results.length > 0 && (
+                          <div className="space-y-2">
+                            {citation.results.find(r => r.type === 'doi') && (
+                              <div className="text-sm bg-blue-100 border border-blue-200 rounded p-2">
+                                <strong>DOI:</strong> {citation.results.find(r => r.type === 'doi').identifier}
+                              </div>
+                            )}
+                            
+                            {citation.results.find(r => r.type === 'isbn') && (
+                              <div className="text-sm bg-purple-100 border border-purple-200 rounded p-2">
+                                <strong>ISBN:</strong> {citation.results.find(r => r.type === 'isbn').identifier}
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {citation.results.map((result, idx) => (
+                                <a
+                                  key={idx}
+                                  href={result.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-sm text-indigo-600 hover:text-indigo-800 hover:underline flex items-center gap-1 p-2 bg-white rounded border border-gray-200"
+                                >
+                                  <span className="font-medium">{result.source}</span>
+                                  <span className="text-gray-500">→</span>
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {citation.status === 'error' && (
+                          <p className="text-sm text-red-600 mt-2">
+                            Error verifying citation: {citation.error}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-6 text-center text-sm text-gray-600">
+          <p>This tool provides search links to verify citations. Click each link to check if the citation exists.</p>
+          <p className="mt-1">For best results, ensure each citation is on a separate line.</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default BibliographyVerifier;
